@@ -15,6 +15,8 @@ concurrency:
 jobs:
   apply:
     runs-on: ubuntu-latest
+    env:
+      OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: "True"
     steps:
       - name: Install OCI CLI
         run: pip install oci-cli
@@ -22,7 +24,7 @@ jobs:
       - name: Configure OCI
         run: |
           mkdir -p ~/.oci
-          echo "${{ secrets.OCI_KEY }}" > ~/.oci/key.pem
+          printf '%s\n' "${{ secrets.OCI_KEY }}" > ~/.oci/key.pem
           chmod 600 ~/.oci/key.pem
           cat > ~/.oci/config <<EOF
           [DEFAULT]
@@ -33,18 +35,29 @@ jobs:
           key_file=/home/runner/.oci/key.pem
           EOF
 
+      - name: Test login
+        run: oci iam region-subscription list
+
       - name: Apply stack
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          STATE=$(oci resource-manager job create-apply-job \
+          JOB=$(oci resource-manager job create-apply-job \
             --stack-id "${{ secrets.OCI_STACK_ID }}" \
             --execution-plan-strategy AUTO_APPROVED \
-            --wait-for-state SUCCEEDED --wait-for-state FAILED \
-            --query 'data."lifecycle-state"' --raw-output || true)
-          echo "Nəticə: $STATE"
+            --query 'data.id' --raw-output)
+          echo "Job: $JOB"
+          while true; do
+            STATE=$(oci resource-manager job get --job-id "$JOB" \
+              --query 'data."lifecycle-state"' --raw-output)
+            echo "Vəziyyət: $STATE"
+            case "$STATE" in SUCCEEDED|FAILED|CANCELED) break;; esac
+            sleep 20
+          done
           if [ "$STATE" = "SUCCEEDED" ]; then
             echo "SERVER YARANDI, workflow söndürülür"
             gh workflow disable oci-apply
+          else
+            echo "Server yaranmadı, növbəti cəhd gözlənilir"
           fi
